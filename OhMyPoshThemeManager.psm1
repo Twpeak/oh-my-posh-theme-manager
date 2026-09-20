@@ -229,6 +229,74 @@ function Set-ThemeInternal {
     Write-Host "已切换到主题 '$themeName'。" -ForegroundColor Green
 }
 
+function Reset-CurrentThemeInternal {
+    $ohMyPosh = Find-PoshExecutable
+
+    Remove-Item -LiteralPath $script:CurrentFile -Force -ErrorAction SilentlyContinue
+    foreach ($variableName in @('POSH_CONFIG', 'POSH_SESSION_ID', 'POSH_THEME_NAME')) {
+        Remove-Item -LiteralPath "Env:$variableName" -ErrorAction SilentlyContinue
+    }
+
+    if ($ohMyPosh) {
+        (& $ohMyPosh init pwsh) | Invoke-Expression
+    }
+}
+
+function Remove-ThemeInternal {
+    param(
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[A-Za-z0-9._-]+(?:\.omp\.json)?$')]
+        [string]$Name
+    )
+
+    $themeName = $Name -replace '\.omp\.json$', ''
+    $localNames = @(Get-LocalThemeNames)
+
+    if ($themeName -eq 'all') {
+        $namesToRemove = $localNames
+    }
+    elseif ($localNames -contains $themeName) {
+        $namesToRemove = @($themeName)
+    }
+    else {
+        throw "本地未安装主题 '$themeName'。可运行 pt list installed 查看。"
+    }
+
+    if (-not $namesToRemove.Count) {
+        Write-Host '本地没有可删除的主题。' -ForegroundColor Yellow
+        return
+    }
+
+    $current = Get-CurrentThemeName
+    $removesCurrent = $current -and ($namesToRemove -contains $current)
+    if ($removesCurrent) {
+        Reset-CurrentThemeInternal
+    }
+
+    $removedCount = 0
+    foreach ($nameToRemove in $namesToRemove) {
+        $paths = @(
+            (Join-Path $script:ThemesRoot "$nameToRemove.omp.json"),
+            (Join-Path $script:ManagerRoot "$nameToRemove.omp.json")
+        ) | Where-Object { Test-Path -LiteralPath $_ }
+
+        foreach ($path in $paths) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+        }
+        if ($paths.Count) { $removedCount++ }
+    }
+
+    if ($themeName -eq 'all') {
+        Write-Host "已删除全部本地主题，共 $removedCount 个。" -ForegroundColor Green
+    }
+    else {
+        Write-Host "已删除本地主题 '$themeName'。" -ForegroundColor Green
+    }
+    if ($removesCurrent) {
+        Write-Host '当前主题已被删除，已回退到 Oh My Posh 默认提示符。' -ForegroundColor Yellow
+    }
+}
+
 function Update-CatalogInternal {
     $uri = 'https://api.github.com/repos/JanDeDobbeleer/oh-my-posh/contents/themes?ref=main'
     $headers = @{ 'User-Agent' = 'PowerShell-OhMyPosh-ThemeManager' }
@@ -366,6 +434,8 @@ Oh My Posh 主题管理器
   pt list -All                显示完整主题名称目录
   pt list installed           显示已安装主题及终端预览
   pt change                   交互选择并切换本地主题
+  pt rm <名称>                删除指定的本地主题
+  pt rm all                   删除全部本地主题
   pt preview                  用浏览器打开官方主题预览
   pt update                   更新官方主题名称目录
   pt reload                   重新加载当前主题
@@ -381,10 +451,10 @@ function Invoke-PoshTheme {
     使用统一的 pt 命令管理 Oh My Posh 主题。
 
     .PARAMETER Action
-    操作名称：help、current、set、random、list、change、preview、update 或 reload。
+    操作名称：help、current、set、random、list、change、rm、preview、update 或 reload。
 
     .PARAMETER Argument
-    主题名称、列表模式或筛选关键词。
+    主题名称或列表模式。
 
     .EXAMPLE
     pt set catppuccin_mocha
@@ -393,12 +463,15 @@ function Invoke-PoshTheme {
     pt random
 
     .EXAMPLE
+    pt rm craver
+
+    .EXAMPLE
     pt preview
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('help', 'current', 'set', 'random', 'list', 'change', 'preview', 'update', 'reload')]
+        [ValidateSet('help', 'current', 'set', 'random', 'list', 'change', 'rm', 'preview', 'update', 'reload')]
         [string]$Action = 'help',
 
         [Parameter(Position = 1)]
@@ -430,7 +503,7 @@ function Invoke-PoshTheme {
             throw 'pt list installed 不能与 -Open 或 -All 同时使用。'
         }
     }
-    elseif ($Argument -and $Action -ne 'set') {
+    elseif ($Argument -and $Action -notin @('set', 'rm')) {
         throw "pt $Action 不接受位置参数 '$Argument'。"
     }
 
@@ -490,6 +563,10 @@ function Invoke-PoshTheme {
             }
         }
         'change' { Invoke-ThemeSelectorInternal }
+        'rm' {
+            if (-not $Argument) { throw '请提供主题名称，例如：pt rm craver；删除全部主题请运行：pt rm all' }
+            Remove-ThemeInternal -Name $Argument
+        }
         'preview' {
             Write-Host "正在打开官方主题预览：$script:PreviewUrl" -ForegroundColor Cyan
             Open-ThemePreviewInternal
@@ -511,6 +588,14 @@ Register-ArgumentCompleter -CommandName Invoke-PoshTheme, pt -ParameterName Argu
     }
     elseif ($fakeBoundParameters.Action -eq 'list') {
         @('installed') |
+            Where-Object { $_ -like "$wordToComplete*" } |
+            ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }
+    }
+    elseif ($fakeBoundParameters.Action -eq 'rm') {
+        @('all') + @(Get-LocalThemeNames) |
+            Sort-Object -Unique |
             Where-Object { $_ -like "$wordToComplete*" } |
             ForEach-Object {
                 [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
